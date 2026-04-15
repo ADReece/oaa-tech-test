@@ -11,6 +11,7 @@ class PerformanceDashboardController extends Controller
     public function __invoke(): JsonResponse
     {
         $customers = Customer::query()
+            ->with('orders.items.product')
             ->latest('id')
             ->limit(75)
             ->get();
@@ -20,12 +21,11 @@ class PerformanceDashboardController extends Controller
         foreach ($customers as $customer) {
             $allOrders = $customer->orders;
 
-            $completedOrders = $customer->orders()
-                ->where('status', 'completed')
-                ->get();
+            $completedOrders = $customer->orders
+                ->where('status', 'completed');
 
             $orderCount = $allOrders->count();
-            $latestOrderDate = optional($customer->orders()->latest('placed_at')->first())->placed_at;
+            $latestOrderDate = optional($customer->orders->sortByDesc('placed_at')->first())->placed_at;
 
             $totalSpent = 0;
             $itemCount = 0;
@@ -61,14 +61,17 @@ class PerformanceDashboardController extends Controller
 
         usort($leaderboard, fn (array $a, array $b): int => $b['total_spent_cents'] <=> $a['total_spent_cents']);
 
-        $revenueByDay = [];
-        for ($i = 13; $i >= 0; $i--) {
-            $day = now()->subDays($i)->toDateString();
+        $orders = Order::whereBetween('placed_at', [now()->subDays(13), now()])
+            ->where('status', 'completed')
+            ->get();
 
-            $revenueByDay[$day] = Order::query()
-                ->whereDate('placed_at', $day)
-                ->sum('total_cents');
-        }
+        $revenueByDay = $orders
+            ->groupBy(function ($order) {
+                return $order->placed_at->format('Y-m-d');
+            })
+            ->map(function ($ordersForDay) {
+                return $ordersForDay->sum('total_cents');
+            });
 
         return response()->json([
             'generated_at' => now()->toIso8601String(),
