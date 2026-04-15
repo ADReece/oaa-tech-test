@@ -66,6 +66,8 @@ jobs:
         run: php artisan migrate:fresh --seed --force
 
       - name: Run optimisation gate tests
+        id: performance_tests
+        continue-on-error: true
         env:
           DB_CONNECTION: mysql
           DB_HOST: 127.0.0.1
@@ -73,4 +75,49 @@ jobs:
           DB_DATABASE: optimisation_test
           DB_USERNAME: app
           DB_PASSWORD: secret
-        run: php artisan test --testsuite=Performance --stop-on-failure
+        run: |
+          mkdir -p build
+          php artisan test --testsuite=Performance --stop-on-failure | tee build/performance-test-output.txt
+
+      - name: Publish performance summary
+        if: always()
+        run: |
+          {
+            echo "## Performance Gate Results"
+            echo
+
+            if [ -f build/performance-metrics.json ]; then
+              php -r '
+                $metrics = json_decode(file_get_contents("build/performance-metrics.json"), true) ?: [];
+                $queryCount = $metrics["query_count"] ?? "n/a";
+                $queryBudget = $metrics["query_budget"] ?? "n/a";
+                $duration = $metrics["duration_ms"] ?? "n/a";
+                $status = strtoupper((string) ($metrics["status"] ?? "unknown"));
+
+                echo "- Query count: {$queryCount}\n";
+                echo "- Query budget: {$queryBudget}\n";
+                echo "- Endpoint execution: {$duration} ms\n";
+                echo "- Gate status: {$status}\n";
+              '
+            else
+              echo "- Metrics file not generated. Check test logs."
+            fi
+
+            echo
+            echo "### Test Step Outcome"
+            echo "- ${{ steps.performance_tests.outcome }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload performance artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-gate-artifacts
+          path: |
+            build/performance-metrics.json
+            build/performance-test-output.txt
+          if-no-files-found: warn
+
+      - name: Fail workflow when tests fail
+        if: steps.performance_tests.outcome == 'failure'
+        run: exit 1
